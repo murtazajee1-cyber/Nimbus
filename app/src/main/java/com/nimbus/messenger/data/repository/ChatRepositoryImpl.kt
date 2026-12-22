@@ -22,6 +22,7 @@ import com.nimbus.messenger.core.util.NimbusCloudLog
 import com.nimbus.messenger.core.util.NimbusCryptoLog
 import com.nimbus.messenger.data.crypto.GroupFanoutEnvelope
 import com.nimbus.messenger.data.crypto.CryptoPrimitives
+import com.nimbus.messenger.data.crypto.DecryptRetryGate
 import com.nimbus.messenger.data.crypto.KeyManager
 import com.nimbus.messenger.data.crypto.MediaCipher
 import com.nimbus.messenger.data.crypto.MediaMessagePayload
@@ -89,6 +90,8 @@ class ChatRepositoryImpl(
 ) : ChatRepository {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val decryptRetryGate = DecryptRetryGate()
+    private val mergedRows = MergedRowCache<SupabaseMessageRow>()
 
     override fun observeChats(): Flow<List<Chat>> =
         combine(
@@ -1452,6 +1455,8 @@ class ChatRepositoryImpl(
 
     override suspend fun redDecryptAllChats() {
         signalCipher.clearAllSessions()
+        decryptRetryGate.reset()
+        mergedRows.clear()
         chatDao.getAll().forEach { chat ->
             runCatching { redDecryptChatMessages(chat.id) }
         }
@@ -1515,40 +1520,57 @@ class ChatRepositoryImpl(
         uploadOwnerCopy(messageId, plaintext)
     }
 
+    private fun localIdentityKey(): String = keyManager.getOrCreateIdentity().identityPublicB64
+
     override suspend fun redDecryptChatMessages(chatId: String) {
         val currentUserId = prefs.preferences.first().currentUserId ?: return
+        val identityKey = localIdentityKey()
+        val candidateIds = messageDao.getPendingDecrypt(chatId, currentUserId)
+            .map { it.id }
+            .filter { decryptRetryGate.canTry(it, identityKey) }
+            .toSet()
+        if (candidateIds.isEmpty()) return
         var totalFixed = 0
-        repeat(5) {
+        for (pass in 1..5) {
             val pending = messageDao.getPendingDecrypt(chatId, currentUserId)
-            if (pending.isEmpty()) return
+                .filter { it.id in candidateIds }
+            if (pending.isEmpty()) break
             var fixedThisPass = 0
             pending.groupBy { it.senderId }.forEach { (senderId, messages) ->
-                signalCipher.clearSession(senderId)
-                messages.sortedBy { it.createdAt }.forEach { msg ->
-                    val ct = msg.ciphertext ?: return@forEach
-                    val (plain, failed) = attemptDecrypt(senderId, ct, msg.messageType)
-                    if (!failed) {
-                        val (text, replyTo) = InboundMessageCompose.displayAndReply(
-                            plain, msg.type, false, msg.replyToId
-                        )
-                        val replyPreview = replyTo?.let {
-                            InboundMessageCompose.quotePreview(messageDao.getById(it))
-                        }
-                        messageDao.insert(
-                            msg.copy(
-                                text = text,
-                                decryptFailed = false,
-                                replyToId = replyTo,
-                                replyPreview = replyPreview ?: msg.replyPreview
+                signalCipher.retryKeepingSession(senderId) {
+                    val fixedBefore = fixedThisPass
+                    signalCipher.clearSession(senderId)
+                    messages.sortedBy { it.createdAt }.forEach { msg ->
+                        val ct = msg.ciphertext ?: return@forEach
+                        val (plain, failed) = attemptDecrypt(senderId, ct, msg.messageType)
+                        if (!failed) {
+                            val (text, replyTo) = InboundMessageCompose.displayAndReply(
+                                plain, msg.type, false, msg.replyToId
                             )
-                        )
-                        uploadOwnerCopy(msg.id, plain)
-                        fixedThisPass++
+                            val replyPreview = replyTo?.let {
+                                InboundMessageCompose.quotePreview(messageDao.getById(it))
+                            }
+                            messageDao.insert(
+                                msg.copy(
+                                    text = text,
+                                    decryptFailed = false,
+                                    replyToId = replyTo,
+                                    replyPreview = replyPreview ?: msg.replyPreview
+                                )
+                            )
+                            uploadOwnerCopy(msg.id, plain)
+                            decryptRetryGate.recordSuccess(msg.id)
+                            fixedThisPass++
+                        }
                     }
+                    fixedThisPass > fixedBefore
                 }
             }
             totalFixed += fixedThisPass
-            if (fixedThisPass == 0) return
+            if (fixedThisPass == 0) {
+                pending.forEach { decryptRetryGate.recordFailure(it.id, identityKey) }
+                break
+            }
         }
         if (totalFixed > 0) {
             messageDao.getLatestForChat(chatId)?.let { latest ->
@@ -1640,19 +1662,30 @@ class ChatRepositoryImpl(
         val currentUserId = prefs.preferences.first().currentUserId
         var written = 0
         val affectedChats = mutableSetOf<String>()
-        rows.sortedBy { parseCloudTimestamp(it.createdAt) }.forEach { row ->
-            ensureChatFromCloud(row.chatId)
+        val identityKey = localIdentityKey()
+        val localIds = messageDao.getAllIds().toHashSet()
+        val unconfirmedIds = messageDao.getUnconfirmedIds().toHashSet()
+        // Most rows are the same on every poll: only handle new, changed or retry-due ones.
+        val pendingRows = rows.filterNot { row ->
+            val id = row.id
+            id != null && id in localIds && id !in unconfirmedIds &&
+                mergedRows.isUnchanged(id, row, identityKey) &&
+                !decryptRetryGate.isRetryDue(id, identityKey)
+        }
+        rows.map { it.chatId }.distinct().forEach { ensureChatFromCloud(it) }
+        pendingRows.sortedBy { parseCloudTimestamp(it.createdAt) }.forEach { row ->
             val targetId = resolveCanonicalChatId(row.chatId)
             if (mergeCloudMessage(row, currentUserId, targetId)) {
                 written++
                 affectedChats.add(targetId)
             }
+            row.id?.let { mergedRows.record(it, row, identityKey) }
         }
         affectedChats.forEach { chatId ->
             runCatching { redDecryptChatMessages(chatId) }
         }
         rebuildChatPreviewsFromMessages()
-        NimbusCloudLog.ok("syncFromCloud merged $written message(s)")
+        NimbusCloudLog.ok("syncFromCloud merged $written message(s), checked ${pendingRows.size} of ${rows.size}")
     }
 
     /** After cloud pull, fix chat-list previews from the latest stored message per chat. */
@@ -1711,7 +1744,9 @@ class ChatRepositoryImpl(
         val id = row.id ?: return false
         if (chatDao.getById(targetChatId) == null) return false
         if (row.isCloudTombstone()) {
-            if (messageDao.getById(id) != null) {
+            val local = messageDao.getById(id)
+            if (local?.deletedForEveryone == true) return false
+            if (local != null) {
                 messageDao.markDeletedForEveryone(id)
             } else {
                 messageDao.insert(
@@ -1749,9 +1784,16 @@ class ChatRepositoryImpl(
                         )
                     )
                     updated = true
-                } else if (!row.ciphertext.isNullOrBlank() && row.senderId != currentUserId) {
-                    val (plain, failed) = decryptInbound(row.senderId, row.ciphertext, row.messageType)
-                    if (!failed) {
+                } else if (!row.ciphertext.isNullOrBlank() && row.senderId != currentUserId &&
+                    decryptRetryGate.canTry(id, localIdentityKey())
+                ) {
+                    var plain = ""
+                    val opened = signalCipher.retryKeepingSession(row.senderId) {
+                        val (text, failed) = decryptInbound(row.senderId, row.ciphertext, row.messageType)
+                        plain = text
+                        !failed
+                    }
+                    if (opened) {
                         val text = MediaMessagePayload.displayText(existing.type, plain, false)
                         messageDao.insert(
                             existing.copy(
@@ -1763,7 +1805,10 @@ class ChatRepositoryImpl(
                             )
                         )
                         uploadOwnerCopy(id, plain)
+                        decryptRetryGate.recordSuccess(id)
                         updated = true
+                    } else {
+                        decryptRetryGate.recordFailure(id, localIdentityKey())
                     }
                 }
             }

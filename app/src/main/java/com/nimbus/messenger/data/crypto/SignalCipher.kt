@@ -222,6 +222,9 @@ class SignalCipher(
         sessionDao.delete(peerUserId)
     }
 
+    suspend fun retryKeepingSession(peerUserId: String, retry: suspend () -> Boolean): Boolean =
+        sessionDao.retryKeepingSession(peerUserId, retry)
+
     suspend fun clearAllSessions() {
         sessionDao.clearAll()
     }

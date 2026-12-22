@@ -5,6 +5,7 @@ import com.nimbus.messenger.data.local.dao.MessageDao
 import com.nimbus.messenger.data.preferences.UserPreferencesDataSource
 import com.nimbus.messenger.domain.repository.ChatRepository
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
 
 /**
  * Pulls messages from Supabase while the foreground listener runs.
@@ -17,7 +18,19 @@ class MessageInboxPoller(
     private val prefs: UserPreferencesDataSource,
     private val inboundNotifier: InboundMessageNotifier
 ) {
+    private val pollMutex = Mutex()
+
+    /** Does nothing if a poll is already running; the next one picks up anything it missed. */
     suspend fun pollOnce() {
+        if (!pollMutex.tryLock()) return
+        try {
+            poll()
+        } finally {
+            pollMutex.unlock()
+        }
+    }
+
+    private suspend fun poll() {
         val session = prefs.preferences.first()
         val uid = session.currentUserId ?: return
         val beforeIds = messageDao.getAllIds().toHashSet()

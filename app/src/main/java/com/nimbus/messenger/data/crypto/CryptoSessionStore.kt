@@ -39,3 +39,17 @@ interface CryptoSessionDao {
     @Query("DELETE FROM crypto_sessions")
     suspend fun clearAll()
 }
+
+/**
+ * Runs [retry] for messages that already failed once. A failed attempt deletes the peer's session,
+ * so if [retry] returns false the session that was in use before is put back.
+ */
+internal suspend fun CryptoSessionDao.retryKeepingSession(
+    peerUserId: String,
+    retry: suspend () -> Boolean
+): Boolean {
+    val before = get(peerUserId)
+    val succeeded = retry()
+    if (!succeeded && before != null && get(peerUserId) == null) upsert(before)
+    return succeeded
+}

@@ -38,6 +38,7 @@ interface MessageDao {
         """
         UPDATE messages SET status = :status
         WHERE id = :id
+          AND status != :status
           AND CASE status
             WHEN 'SENDING' THEN 0
             WHEN 'FAILED' THEN 0
@@ -64,6 +65,10 @@ interface MessageDao {
 
     @Query("DELETE FROM messages WHERE id = :id")
     suspend fun deleteById(id: String)
+
+    /** Messages whose send has not been confirmed on this device. */
+    @Query("SELECT id FROM messages WHERE status IN ('SENDING', 'FAILED')")
+    suspend fun getUnconfirmedIds(): List<String>
 
     @Query("SELECT id FROM messages")
     suspend fun getAllIds(): List<String>
