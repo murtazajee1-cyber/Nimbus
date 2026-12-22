@@ -720,13 +720,17 @@ class SupabaseMessengerDataSource(
         client.storage.from("chat-media").downloadAuthenticated(objectPath)
     }.onFailure { NimbusCloudLog.fail("Storage download failed", it) }
 
-    suspend fun fetchIdentityBackup(userId: String): IdentityBackupRow? = runCatching {
+    /** Success(null) means no backup exists. A failed lookup must never be treated as "no backup". */
+    suspend fun fetchIdentityBackup(userId: String): Result<IdentityBackupRow?> = runCatching {
         client.from("identity_backups").select { filter { eq("user_id", userId) } }
             .decodeList<IdentityBackupRow>()
             .firstOrNull()
     }.onFailure {
-        NimbusCloudLog.warn("identity_backups fetch skipped — run supabase/phase3_identity_backup.sql")
-    }.getOrNull()
+        NimbusCloudLog.fail(
+            "identity_backups fetch failed — if the table is missing run supabase/phase3_identity_backup.sql",
+            it
+        )
+    }
 
     suspend fun uploadIdentityBackup(userId: String, saltB64: String, ciphertextB64: String): Result<Unit> =
         runCatching {

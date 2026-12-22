@@ -18,7 +18,8 @@ class MessageInboxPoller(
     private val inboundNotifier: InboundMessageNotifier
 ) {
     suspend fun pollOnce() {
-        val uid = prefs.preferences.first().currentUserId ?: return
+        val session = prefs.preferences.first()
+        val uid = session.currentUserId ?: return
         val beforeIds = messageDao.getAllIds().toHashSet()
 
         runCatching { chatRepository.syncFromCloud() }
@@ -31,6 +32,7 @@ class MessageInboxPoller(
         var notified = 0
         for (msg in rows) {
             if (msg.senderId == uid) continue
+            if (!shouldNotifyPolledMessage(msg.createdAt, session.signedInAt)) continue
             inboundNotifier.onInboundMessage(
                 messageId = msg.id,
                 chatId = msg.chatId,
@@ -46,3 +48,10 @@ class MessageInboxPoller(
         }
     }
 }
+
+/** Allows for clock differences between the sender's phone and this one. */
+private const val CLOCK_SKEW_MS = 2 * 60 * 1000L
+
+/** Messages from before this device signed in are history being downloaded, not new messages. */
+internal fun shouldNotifyPolledMessage(createdAt: Long, signedInAt: Long): Boolean =
+    createdAt >= signedInAt - CLOCK_SKEW_MS

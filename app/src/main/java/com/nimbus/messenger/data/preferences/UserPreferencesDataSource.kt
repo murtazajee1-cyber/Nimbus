@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.nimbus.messenger.domain.model.AppSettings
@@ -28,7 +29,9 @@ data class UserPreferences(
     val enterToSend: Boolean,
     val keepConnected: Boolean,
     val messageNotificationsEnabled: Boolean = true,
-    val awaitingCryptoPassword: Boolean = false
+    val awaitingCryptoPassword: Boolean = false,
+    /** When this device signed in, or 0 for sessions that started before this was recorded. */
+    val signedInAt: Long = 0L
 ) {
     val isLoggedIn: Boolean get() = !currentUserId.isNullOrBlank()
 }
@@ -46,6 +49,7 @@ class UserPreferencesDataSource(private val context: Context) {
         val KEEP_CONNECTED = booleanPreferencesKey("keep_connected")
         val MESSAGE_NOTIFICATIONS = booleanPreferencesKey("message_notifications")
         val AWAITING_CRYPTO_PASSWORD = booleanPreferencesKey("awaiting_crypto_password")
+        val SIGNED_IN_AT = longPreferencesKey("signed_in_at")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -60,7 +64,8 @@ class UserPreferencesDataSource(private val context: Context) {
             enterToSend = prefs[Keys.ENTER_TO_SEND] ?: true,
             keepConnected = prefs[Keys.KEEP_CONNECTED] ?: false,
             messageNotificationsEnabled = prefs[Keys.MESSAGE_NOTIFICATIONS] ?: true,
-            awaitingCryptoPassword = prefs[Keys.AWAITING_CRYPTO_PASSWORD] ?: false
+            awaitingCryptoPassword = prefs[Keys.AWAITING_CRYPTO_PASSWORD] ?: false,
+            signedInAt = prefs[Keys.SIGNED_IN_AT] ?: 0L
         )
     }
 
@@ -75,6 +80,8 @@ class UserPreferencesDataSource(private val context: Context) {
 
     suspend fun setCurrentUser(id: String, name: String, email: String, avatar: String?) {
         context.dataStore.edit { prefs ->
+            // Profile updates also call this, so only a different user counts as a sign-in.
+            if (prefs[Keys.USER_ID] != id) prefs[Keys.SIGNED_IN_AT] = System.currentTimeMillis()
             prefs[Keys.USER_ID] = id
             prefs[Keys.DISPLAY_NAME] = name
             prefs[Keys.EMAIL] = email
@@ -94,6 +101,7 @@ class UserPreferencesDataSource(private val context: Context) {
             prefs.remove(Keys.EMAIL)
             prefs.remove(Keys.PHONE)
             prefs.remove(Keys.AVATAR)
+            prefs.remove(Keys.SIGNED_IN_AT)
             prefs.remove(Keys.AWAITING_CRYPTO_PASSWORD)
         }
     }

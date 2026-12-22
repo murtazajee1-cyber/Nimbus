@@ -10,6 +10,7 @@ import com.nimbus.messenger.data.local.dao.UserDao
 import com.nimbus.messenger.data.local.entity.UserEntity
 import com.nimbus.messenger.data.mapper.toDomain
 import com.nimbus.messenger.data.preferences.UserPreferencesDataSource
+import com.nimbus.messenger.data.remote.supabase.IdentityBackupRow
 import com.nimbus.messenger.data.remote.supabase.SupabaseMessengerDataSource
 import com.nimbus.messenger.domain.model.User
 import com.nimbus.messenger.domain.repository.AuthRepository
@@ -19,9 +20,11 @@ import com.nimbus.messenger.domain.repository.PushRepository
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 
 class AuthRepositoryImpl(
     private val prefs: UserPreferencesDataSource,
@@ -160,7 +163,7 @@ class AuthRepositoryImpl(
             .ifBlank { cloud.sessionEmail().orEmpty() }
         val oldPassword = currentPassword
 
-        cloud.fetchIdentityBackup(uid)?.let { backup ->
+        requireBackupLookup(uid)?.let { backup ->
             val unlocked = IdentityBackupCipher.decrypt(
                 backup.salt,
                 backup.ciphertext,
@@ -235,14 +238,16 @@ class AuthRepositoryImpl(
         email: String,
         password: String?
     ) {
+        // Look up the backup before changing anything local, so a failed lookup is safe to retry.
+        val backup = if (password.isNullOrBlank()) null else requireBackupLookup(uid)
+
         chatRepository.clearLocalMessagingData()
         cryptoSessionDao.clearAll()
         NimbusCryptoLog.info("Crypto sessions cleared on sign-in")
 
         if (!password.isNullOrBlank()) {
-            val backup = cloud.fetchIdentityBackup(uid)
             if (backup != null) {
-                val restored = restoreIdentityFromBackup(uid, password)
+                val restored = restoreIdentityFromBackup(backup, uid, password)
                 require(restored) {
                     "Wrong password — could not restore your encryption keys. " +
                         "Use the same password as your original phone."
@@ -265,9 +270,22 @@ class AuthRepositoryImpl(
             isSelf = true,
             isContact = false
         )
-        userDao.clearSelfFlags()
-        userDao.upsert(entity)
-        prefs.setCurrentUser(uid, displayName, email, null)
+        // setCurrentUser() replaces the sign-in screen, which cancels its ViewModel scope.
+        // Key publishing and the identity backup must still finish after that.
+        withContext(NonCancellable) {
+            userDao.clearSelfFlags()
+            userDao.upsert(entity)
+            prefs.setCurrentUser(uid, displayName, email, null)
+            finishCloudLogin(uid, entity, email, password)
+        }
+    }
+
+    private suspend fun finishCloudLogin(
+        uid: String,
+        entity: UserEntity,
+        email: String,
+        password: String?
+    ) {
         cloud.upsertProfile(entity, email)
             .onSuccess {
                 publishCryptoKeys(uid)
@@ -287,11 +305,20 @@ class AuthRepositoryImpl(
             }
     }
 
-    private suspend fun restoreIdentityFromBackup(uid: String, password: String): Boolean {
-        val row = cloud.fetchIdentityBackup(uid) ?: run {
-            NimbusCryptoLog.info("No identity backup on server yet — new keys will be created")
-            return false
+    /** Returns null only when the server confirms there is no backup. */
+    private suspend fun requireBackupLookup(uid: String): IdentityBackupRow? =
+        cloud.fetchIdentityBackup(uid).getOrElse { cause ->
+            throw IllegalStateException(
+                "Could not check your encryption backup. Check your connection and try again.",
+                cause
+            )
         }
+
+    private fun restoreIdentityFromBackup(
+        row: IdentityBackupRow,
+        uid: String,
+        password: String
+    ): Boolean {
         val payload = IdentityBackupCipher.decrypt(row.salt, row.ciphertext, password, uid)
         if (payload == null) {
             NimbusCryptoLog.fail(
