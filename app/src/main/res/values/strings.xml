@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Nimbus</string>
+    <string name="app_tagline">Conversations that flow.</string>
+    <string name="messaging_channel_name">Messages</string>
+    <string name="messaging_channel_desc">New message notifications</string>
+    <string name="sync_channel_name">Sync</string>
+    <string name="sync_channel_desc">Background message sync</string>
+</resources>

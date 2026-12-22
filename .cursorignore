@@ -1,0 +1,32 @@
+﻿# Cursor: files/folders excluded from AI indexing and context (like .gitignore for the agent)
+
+# Build outputs
+**/build/
+**/.gradle/
+**/captures/
+**/.externalNativeBuild/
+**/.cxx/
+
+# IDE
+**/.idea/
+*.iml
+
+# Secrets / local config (never send keys to the model)
+local.properties
+**/.env
+**/.env.*
+
+# Generated code (Room/KSP — large and not useful for chat context)
+**/generated/
+**/kspCaches/
+
+# Binaries & media
+*.apk
+*.aab
+*.jar
+*.class
+*.dex
+
+# OS
+.DS_Store
+Thumbs.db

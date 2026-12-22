@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Nimbus brand palette (violet / indigo — intentionally distinct branding) -->
+    <color name="nimbus_violet">#FF6C4DF5</color>
+    <color name="nimbus_violet_dark">#FF4B32C4</color>
+    <color name="nimbus_ink">#FF12101C</color>
+    <color name="white">#FFFFFFFF</color>
+    <color name="black">#FF000000</color>
+    <color name="ic_launcher_background">#FF6C4DF5</color>
+</resources>

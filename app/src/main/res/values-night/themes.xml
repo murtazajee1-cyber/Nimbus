@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Nimbus" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nimbus_ink</item>
+        <item name="android:statusBarColor">@color/nimbus_violet_dark</item>
+    </style>
+</resources>
