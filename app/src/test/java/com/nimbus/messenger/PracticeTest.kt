@@ -5,5 +5,5 @@ import org.junit.Test
 
 class PracticeTest {
     @Test
-    fun addition() = assertEquals(4, 2 + 2)
+    fun addition() = assertEquals(4, 3+1)
 }
